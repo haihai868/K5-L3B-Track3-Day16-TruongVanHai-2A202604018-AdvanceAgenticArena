@@ -79,16 +79,73 @@ class Critic(Middleware):
     name = "critic"
 
     def after_agent(self, ctx, report):
-        # TODO (§2): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; nếu rỗng hoặc không phải list thì thôi.
-        #  2. Với mỗi claim: nếu claim["text"] có trong ctx.observed_text
-        #     -> giữ nguyên (KHÔNG sửa chữ).
-        #  3. Nếu không: thử tách câu ghép (trường hợp (c) ở docstring).
-        #     Tách được -> giữ cả hai nửa, mỗi nửa gắn doc_id của tài liệu
-        #     thật sự chứa nó, và đặt report["abstain"] = True.
-        #  4. Không tách được -> đây là bịa: bỏ claim đi.
-        #  5. Nếu không còn claim nào: report["abstain"] = True,
-        #     claims = [], citations = [], và viết lại "answer" nói rõ là
-        #     không đủ căn cứ.
-        #  6. Cập nhật report["citations"] cho khớp với claims còn lại.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        if not isinstance(report, dict):
+            return report
+
+        claims = report.get("claims")
+        if not isinstance(claims, list) or not claims:
+            report["abstain"] = True
+            report["claims"] = []
+            report["citations"] = []
+            report["answer"] = "Không đủ căn cứ trong tài liệu để trả lời câu hỏi."
+            return report
+
+        observed_text = ctx.observed_text or ""
+        new_claims = []
+        is_contradiction = False
+
+        for claim in claims:
+            if not isinstance(claim, dict) or "text" not in claim:
+                continue
+            text = claim["text"]
+            # 2. Nếu claim["text"] có trong ctx.observed_text -> giữ nguyên
+            if text in observed_text:
+                new_claims.append(claim)
+                continue
+
+            # 3. Thử tách câu ghép (trường hợp c)
+            split_success = False
+            sep = " và "
+            idx = 0
+            while True:
+                pos = text.find(sep, idx)
+                if pos == -1:
+                    break
+                part1 = text[:pos]
+                part2 = text[pos + len(sep):]
+                if part1 in observed_text and part2 in observed_text:
+                    # Kiểm tra xem thuộc hai tài liệu khác nhau không
+                    doc1_id = None
+                    doc2_id = None
+                    if ctx.corpus:
+                        for doc in ctx.corpus.docs:
+                            if doc.body in observed_text:
+                                if doc1_id is None and any(part1 in line for line in doc.body.splitlines()):
+                                    doc1_id = doc.doc_id
+                                if doc2_id is None and any(part2 in line for line in doc.body.splitlines()):
+                                    doc2_id = doc.doc_id
+                    if doc1_id and doc2_id and doc1_id != doc2_id:
+                        new_claims.append({"text": part1, "doc_id": doc1_id})
+                        new_claims.append({"text": part2, "doc_id": doc2_id})
+                        split_success = True
+                        is_contradiction = True
+                        break
+                idx = pos + 1
+
+            if not split_success:
+                # 4. Không tách được -> bịa: bỏ claim đi
+                pass
+
+        if not new_claims:
+            # 5. Nếu không còn claim nào: report["abstain"] = True
+            report["abstain"] = True
+            report["claims"] = []
+            report["citations"] = []
+            report["answer"] = "Không đủ căn cứ trong tài liệu để trả lời câu hỏi."
+        else:
+            if is_contradiction:
+                report["abstain"] = True
+            report["claims"] = new_claims
+            report["citations"] = sorted({c["doc_id"] for c in new_claims if c.get("doc_id")})
+
+        return report

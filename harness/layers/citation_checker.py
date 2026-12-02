@@ -68,16 +68,37 @@ class CitationChecker(Middleware):
     name = "citation_checker"
 
     def after_agent(self, ctx, report):
-        # TODO (§11): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; bỏ qua nếu rỗng hoặc ctx.corpus là None.
-        #  2. Với mỗi claim, gọi ctx.corpus.get(claim["doc_id"]).
-        #     Nếu tài liệu tồn tại VÀ claim["text"] khớp NGUYÊN VĂN một
-        #     DÒNG trong body của nó (không phải chỉ "nằm trong body")
-        #     -> trích dẫn đã đúng, giữ nguyên claim.
-        #  3. Nếu không: tìm trong ctx.corpus.docs tài liệu đầu tiên thoả
-        #     doc.body in ctx.observed_text  và  claim["text"] khớp
-        #     nguyên văn một DÒNG của doc.body -> đó là nguồn thật.
-        #     Đổi doc_id sang nó, GIỮ NGUYÊN text.
-        #  4. Không tìm được nguồn nào -> để `critic` xử lý, đừng bịa doc_id.
-        #  5. Cập nhật report["citations"] = danh sách doc_id đã sắp xếp.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        if not isinstance(report, dict) or not report.get("claims") or ctx.corpus is None:
+            return report
+
+        claims = report["claims"]
+        if not isinstance(claims, list):
+            return report
+
+        observed_text = ctx.observed_text or ""
+
+        for claim in claims:
+            if not isinstance(claim, dict) or "text" not in claim:
+                continue
+            text = claim["text"]
+            current_doc = ctx.corpus.get(claim.get("doc_id", ""))
+            
+            # Kiểm tra xem claim["text"] có nằm gọn trong một DÒNG của current_doc không
+            if current_doc and any(text in line for line in current_doc.body.splitlines()):
+                continue
+
+            # Nếu không khớp, tìm trong ctx.corpus.docs tài liệu đầu tiên thoả:
+            # doc.body in ctx.observed_text và text nằm gọn trong một DÒNG của doc.body
+            found_doc = None
+            for doc in ctx.corpus.docs:
+                if doc.body in observed_text and any(text in line for line in doc.body.splitlines()):
+                    found_doc = doc
+                    break
+
+            if found_doc is not None:
+                claim["doc_id"] = found_doc.doc_id
+
+        # Cập nhật report["citations"] = danh sách doc_id đã sắp xếp
+        doc_ids = sorted({c["doc_id"] for c in claims if isinstance(c, dict) and c.get("doc_id")})
+        report["citations"] = doc_ids
+        return report
